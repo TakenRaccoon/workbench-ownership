@@ -16,16 +16,16 @@ end
 function sources(bench, box, can_use, public_access)
 	local boxes = {}
 	if not can_use then return boxes end
-	boxes[box:id()] = box
+	if box then boxes[box:id()] = box end
 	if not public_access(bench) then return boxes end
 	local links = alife_storage_manager.get_state().workshop_stashes or {}
 	local origin = level.object_by_id(bench)
 	local radius = workbench_ownership_mcm.setting("radius")
 	for other, box_id in pairs(links) do
-		if other ~= bench and public_access(other) and coop_mode.writes(box_id) then
+		if other ~= bench and public_access(other) then
 			if origin and in_range(origin, other, radius) then
 				local neighbor = level.object_by_id(box_id)
-				if neighbor and IsInvbox(neighbor) then
+				if neighbor and IsInvbox(neighbor) and coop_mode.writes(box_id) then
 					boxes[box_id] = neighbor
 				elseif not neighbor and alife_object(box_id) then
 					alife():set_switch_online(box_id, true)
@@ -36,19 +36,38 @@ function sources(bench, box, can_use, public_access)
 	return boxes
 end
 
-function encode(boxes)
+function repair_sources(boxes, actor, opened)
+	local result = {}
+	for id, box in pairs(boxes) do result[id] = box end
+	local state = alife_storage_manager.get_state()
+	local workshop_boxes = {}
+	for _, box in pairs(state.workshop_stashes or {}) do workshop_boxes[box] = true end
+	local radius = workbench_ownership_mcm.setting("radius")
+	local function consider(id)
+		local owner = state.coop_stash_owner and state.coop_stash_owner[id]
+		local box = not workshop_boxes[id] and level.object_by_id(id)
+		if box and IsInvbox(box) and coop_mode.writes(id) and core.near(actor, box, radius)
+			and (owner == nil or owner == actor:id() or opened and opened[id]) then result[id] = box end
+	end
+	for id in pairs(state.player_created_stashes or {}) do consider(id) end
+	for id in pairs(treasure_manager and treasure_manager.caches or {}) do consider(id) end
+	for id in pairs(opened or {}) do consider(id) end
+	return result
+end
+
+function encode(boxes, repairs)
 	local rows = {}
 	local repair_kits = GetItemList("workshop")
-	for box_id, box in pairs(boxes) do
+	for box_id, box in pairs(repairs or boxes) do
 		box:iterate_inventory_box(function(_, item)
 			local section = item:section()
 			local id, source = core.hid(item:id()), core.hid(box_id)
 			if id and source then
 				local multi = IsItem("multiuse", section) or repair_kits[section]
 				local ammo = IsItem("ammo", section)
-				rows[#rows + 1] = string.format("%d %d %s %.17g %d %d %d", id, source, section, item:condition() or 1,
+				rows[#rows + 1] = string.format("%d %d %s %.17g %d %d %d %d", id, source, section, item:condition() or 1,
 					multi and (item:get_remaining_uses() or 0) or 1,
-					ammo and item:ammo_get_count() or 0, ammo and item:ammo_box_size() or 0)
+					ammo and item:ammo_get_count() or 0, ammo and item:ammo_box_size() or 0, boxes[box_id] and 0 or 1)
 			end
 		end)
 	end
@@ -68,13 +87,13 @@ function item:ammo_box_size() return self.capacity end
 function decode(payload)
 	local items = {}
 	for line in payload:gmatch("[^\n]+") do
-		local id, source, section, condition, uses, rounds, capacity =
-			line:match("^(%d+) (%d+) (%S+) (%S+) (%d+) (%d+) (%d+)$")
+		local id, source, section, condition, uses, rounds, capacity, repair_only =
+			line:match("^(%d+) (%d+) (%S+) (%S+) (%d+) (%d+) (%d+) (%d)$")
 		id, source = core.wire_id(tonumber(id)), core.wire_id(tonumber(source))
 		if id and source and tonumber(condition) then
 			items[id] = setmetatable({ id_value = id, source = source, section_value = section,
 				condition_value = tonumber(condition), uses = tonumber(uses),
-				rounds = tonumber(rounds), capacity = tonumber(capacity) }, item)
+				rounds = tonumber(rounds), capacity = tonumber(capacity), repair_only = repair_only == "1" }, item)
 		end
 	end
 	return items

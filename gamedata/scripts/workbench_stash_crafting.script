@@ -3,13 +3,13 @@ local request = "workbench_stash_craft"
 local answer = "workbench_stash_craft_r"
 local catalog_answer = "workbench_material_catalog"
 local catalog = workbench_material_catalog
-local snapshots, loans = {}, {}
+local snapshots, loans, opened_boxes = {}, {}, {}
 local revision = 0
 local max_items = 48
 local wait_ms = 10000
 local status_interval_ms = 2000
 local contexts = setmetatable({}, { __mode = "k" })
-local opening, pending
+local pending
 local sequence = 0
 local local_request, apply_answer
 
@@ -35,7 +35,14 @@ local function workshop_box(data, from, is_workbench)
 		and coop_mode.writes(id) and core.near(bench, actor, 15)) then return end
 	local box_id = coop_mods_hf.box_link("workshop", id)
 	local box = box_id and level.object_by_id(box_id)
-	if box and coop_mode.writes(box_id) and IsInvbox(box) then return box, actor, id end
+	if not box and (not box_id or not alife_object(box_id)) then
+		box_id = ui_furniture_workshop.GetStash(id)
+		box = box_id and level.object_by_id(box_id)
+	elseif not box then
+		alife():set_switch_online(box_id, true)
+	end
+	if box and not (coop_mode.writes(box_id) and IsInvbox(box)) then box = nil end
+	return box, actor, id
 end
 
 local function toolkit_mask(boxes)
@@ -60,11 +67,23 @@ local function allowed_access(id, actor, owner_info, public_access)
 	return not workbench_ownership_mcm.setting("privacy") or public_access(id) or owner_info(id) == actor:id()
 end
 
+local function repair_sources(boxes, actor, from)
+	local opened = opened_boxes[from]
+	if opened and opened.actor == actor:id() then
+		local now = time_global()
+		for id, deadline in pairs(opened.boxes) do
+			if now > deadline then opened.boxes[id] = nil end
+		end
+		return catalog.repair_sources(boxes, actor, opened.boxes)
+	end
+	return catalog.repair_sources(boxes, actor)
+end
+
 local function view_data(id, box, actor, owner_info, public_access, from, known_revision)
 	local owner, name = owner_info(id)
 	local allowed = allowed_access(id, actor, owner_info, public_access)
 	local boxes = catalog.sources(id, box, allowed, public_access)
-	local encoded = catalog.encode(boxes)
+	local encoded = catalog.encode(boxes, repair_sources(boxes, actor, from))
 	local previous = snapshots[from]
 	if not previous or previous.bench ~= id or previous.contents ~= encoded then
 		revision = revision + 1
@@ -86,6 +105,11 @@ local function repair_section(target)
 	for kit, types in pairs(GetItemList("workshop")) do
 		if types[repair_type] then return kit end
 	end
+end
+
+local function repair_parts_for(section)
+	local parent = ini_sys:r_string_ex(section, "parent_section") or section
+	return itms_manager.ini_parts:r_string_ex("con_parts_list", parent)
 end
 
 local function has_repair_kit(container, iterator, section)
@@ -120,7 +144,7 @@ local function stage(data, boxes, actor, from, accepts)
 		local item = id and level.object_by_id(id)
 		local entity = id and alife_object(id)
 		local source = entity and boxes[entity.parent_id]
-		if not (item and source and coop_mode.writes(id))
+		if not (item and source)
 			or (accepts and not accepts(item))
 			or seen[id] or #materials >= max_items then return false end
 		materials[#materials + 1] = { entity = entity, item = item, source = source }
@@ -179,6 +203,7 @@ end
 
 local function handle_request(data, from, is_workbench, owner_info, public_access)
 	if type(data.q) ~= "number" then return end
+	if data.gear ~= nil then return { q = data.q, code = "denied" } end
 	if type(data.return_q) == "number" then
 		return_loan(from, data.return_q)
 		return { q = data.q, code = "returned" }
@@ -189,21 +214,18 @@ local function handle_request(data, from, is_workbench, owner_info, public_acces
 	end
 	local box, actor, id = workshop_box(data, from, is_workbench)
 	local result = "denied"
-	if box and core.hid(box:id()) == data.box then
+	if id then
 		local can_use = allowed_access(id, actor, owner_info, public_access)
 		if data.repair ~= nil then
-			if can_use then
-				local boxes = catalog.sources(id, box, can_use, public_access)
-				local target = verify_repair_box(boxes, actor, data.repair)
-				result = target and "repair_ready" or "kit_missing"
-				if target and data.items ~= nil then
-					local section = ini_sys:r_string_ex(target:section(), "parent_section") or target:section()
-					local configured = itms_manager.ini_parts:r_string_ex("con_parts_list", section)
-					local allowed = {}
-					for _, part in ipairs(configured and str_explode(configured, ",") or {}) do allowed[part] = true end
-					local moved = stage(data, boxes, actor, from, function(item) return allowed[item:section()] end)
-					result = moved and "repair_ready" or "transfer"
-				end
+			local boxes = repair_sources(catalog.sources(id, box, can_use, public_access), actor, from)
+			local target = verify_repair_box(boxes, actor, data.repair)
+			result = target and "repair_ready" or "kit_missing"
+			if target and data.items ~= nil then
+				local configured = repair_parts_for(target:section())
+				local allowed = {}
+				for _, part in ipairs(configured and str_explode(configured, ",") or {}) do allowed[part] = true end
+				local moved = stage(data, boxes, actor, from, function(item) return allowed[item:section()] end)
+				result = moved and "repair_ready" or "transfer"
 			end
 		elseif data.items == nil then
 			local view = view_data(id, box, actor, owner_info, public_access, from, data.revision)
@@ -227,8 +249,7 @@ local function send_request(data)
 end
 
 local function send(context, q, items)
-	return send_request({ q = q, bench = core.hid(context.bench), box = core.hid(context.box),
-		items = items, revision = context.revision })
+	return send_request({ q = q, bench = core.hid(context.bench), items = items, revision = context.revision })
 end
 
 local function refresh(page)
@@ -260,52 +281,31 @@ local function apply_view(page, context, data)
 	if not pending and (changed_access or changed_catalog) then
 		refresh(page)
 		local repair = page.owner.dlg_repair
-		if repair and (changed_access or not (repair.selected_btn or next(repair.new_con or {}))) then refresh_repair(repair) end
+		if repair and (changed_access or not (repair.selected_btn or next(repair.new_con or {}))) then
+			refresh_repair(repair)
+		end
 	end
 end
 
-local function update_view(page, context, owner_info, public_access)
+local function update_view(page, context)
 	local now = time_global()
 	if now < (context.next_view or 0) then return end
 	if context.view and now < (context.view_deadline or 0) then return end
 	context.next_view = now + status_interval_ms
-	if coop_mode.is_player_mirror() then
-		context.view = next_request()
-		context.view_deadline = now + 6000
-		send(context, context.view)
-	else
-		local box = level.object_by_id(context.box)
-		if box then
-			apply_view(page, context, view_data(context.bench, box, db.actor, owner_info, public_access,
-				core.self_peer(), context.revision))
-		end
-	end
+	context.view = next_request()
+	context.view_deadline = now + 6000
+	send(context, context.view)
 end
 
-local function open_workshop(dialog, workshop, owner_info, public_access)
+local function open_workshop(dialog, workshop)
 	local context = { bench = dialog.obj_id, materials = {} }
-	opening = context
 	dialog:Close()
-	local function open_box(box_id)
-		local function open()
-			if opening ~= context then return end
-			opening = nil
-			workshop.OpenWorkshop()
-			local window = workshop.workshop_ui_ref
-			if not (window and window:IsShown()) then return end
-			context.box = box_id
-			contexts[window.dlg_craft] = context
-			if window.dlg_state:IsShown() then window.dlg_state:Reset() end
-			update_view(window.dlg_craft, context, owner_info, public_access)
-		end
-		if coop_mode.is_player_mirror() then open()
-		else core.when_online(box_id, nil, open, wait_ms) end
-	end
-	if coop_mode.is_player_mirror() then
-		coop_mods_hf.box_ask("workshop", context.bench, open_box)
-	else
-		open_box(workshop.GetStash(context.bench))
-	end
+	workshop.OpenWorkshop()
+	local window = workshop.workshop_ui_ref
+	if not (window and window:IsShown()) then return end
+	contexts[window.dlg_craft] = context
+	if window.dlg_state:IsShown() then window.dlg_state:Reset() end
+	update_view(window.dlg_craft, context)
 end
 
 -- The workshop's own box is supplied explicitly below. Excluding nearby
@@ -318,21 +318,27 @@ local function workshop_only(original, ...)
 	return ok, failure
 end
 
-local function stock_material(context, id)
+local function stock_material(context, id, repair)
 	local item = level.object_by_id(id)
 	if item and parent_id(item) == db.actor:id() then return item, db.actor:id() end
-	local entry = context.allowed and context.materials[id]
-	if entry then return entry, entry.source end
+	local entry = context.materials[id]
+	if entry and (not entry.repair_only and context.allowed or repair and entry.repair_only) then
+		return entry, entry.source
+	end
 end
 
-local function with_catalog(context, virtual, original, ...)
+local function available_entry(context, entry, repair)
+	return entry and (entry.repair_only and repair or not entry.repair_only and context.allowed)
+end
+
+local function with_catalog(context, virtual, repair, original, ...)
 	local iterate = rawget(_G, "IterateStashesInRange")
 	local lookup = level.object_by_id
 	rawset(_G, "IterateStashesInRange", function(fn)
-		for id, entry in pairs(context.allowed and context.materials or {}) do
+		for id, entry in pairs(context.materials) do
 			local obj = lookup(id)
 			local parent = parent_id(obj)
-			if parent ~= db.actor:id() then
+			if available_entry(context, entry, repair) and parent ~= db.actor:id() then
 				local source_item = parent == entry.source and obj or virtual and entry
 				if source_item then fn(nil, source_item) end
 			end
@@ -342,7 +348,8 @@ local function with_catalog(context, virtual, original, ...)
 		level.object_by_id = function(id, ...)
 			local obj = lookup(id, ...)
 			if obj and parent_id(obj) == db.actor:id() then return obj end
-			return context.allowed and context.materials[id] or obj
+			local entry = context.materials[id]
+			return available_entry(context, entry, repair) and entry or obj
 		end
 	end
 	local ok, value = workshop_only(original, ...)
@@ -357,11 +364,12 @@ local function repair_toolkits(page, original, num)
 	local collect = rawget(_G, "collect_amount_in_range")
 	-- In this build weapon-part replacement requires a usable kit but does not
 	-- spend a charge. Only the read-only count includes the workshop's box.
-	if context.allowed and num == 0 and collect then
+	if num == 0 and collect then
 		rawset(_G, "collect_amount_in_range", function(range, section)
 			local amounts = collect(range, section)
 			for id, entry in pairs(context.materials) do
-				if entry:section() == section and entry.uses > 0 and not amounts[id] then
+				if available_entry(context, entry, true) and entry:section() == section
+					and entry.uses > 0 and not amounts[id] then
 					amounts[id] = entry.uses
 				end
 			end
@@ -374,39 +382,61 @@ local function repair_toolkits(page, original, num)
 	return value
 end
 
+local function add_catalog_cell(cc, id, entry, flag)
+	local condition = math.ceil(entry:condition() * 100)
+	local showcase, get_id = cc.showcase, cc.GetID
+	local next_cell = cc.cell[cc.idxer + 1]
+	if next_cell then next_cell.showcase = 1 end
+	cc.showcase, cc.GetID = true, function() return id end
+	local ok, index = pcall(cc.AddItem, cc, nil, entry:section(), condition)
+	cc.showcase, cc.GetID = showcase, get_id
+	if not ok then error(index, 0) end
+	if index then
+		local cell = cc.cell[index]
+		cell.flags[flag] = id
+		cell:Add_CustomText(tostring(condition) .. "%", nil, nil, GetARGB(255, 240, 240, 240), GetFontSmall())
+	elseif next_cell then
+		next_cell.showcase = 0
+	end
+end
+
 local function append_catalog_parts(page, context)
 	local cc = page.CC["parts"]
 	local selected = page.parts[page.selected_btn]
-	if not (selected and type(selected.con) == "number" and context.allowed) then return end
+	if not (selected and type(selected.con) == "number") then return end
 	for id, entry in pairs(context.materials) do
 		local condition = math.ceil(entry:condition() * 100)
-		if entry:section() == selected.sec and condition > selected.con and not cc.indx_id[id] then
-			local showcase, get_id = cc.showcase, cc.GetID
-			local next_cell = cc.cell[cc.idxer + 1]
-			if next_cell then next_cell.showcase = 1 end
-			cc.showcase, cc.GetID = true, function() return id end
-			local ok, index = pcall(cc.AddItem, cc, nil, entry:section(), condition)
-			cc.showcase, cc.GetID = showcase, get_id
-			if not ok then error(index, 0) end
-			if index then
-				local cell = cc.cell[index]
-				cell.flags.workbench_part = id
-				cell:Add_CustomText(tostring(condition) .. "%", nil, nil, GetARGB(255, 240, 240, 240), GetFontSmall())
-			elseif next_cell then
-				next_cell.showcase = 0
-			end
+		if available_entry(context, entry, true) and entry:section() == selected.sec
+			and condition > selected.con and not cc.indx_id[id] then
+			add_catalog_cell(cc, id, entry, "workbench_part")
 		end
 	end
+end
+
+local function repair_inventory(page, original, ...)
+	if not (core.active() and db.actor and coop_mode.actor_is_player()) then return original(page, ...) end
+	local cc = page.CC["inventory"]
+	for _, cell in pairs(cc.cell) do cell.showcase = 0 end
+	local equipment = {}
+	page.CC["parts"]:Reset()
+	db.actor:iterate_inventory(function(_, item)
+		if repair_parts_for(item:section()) then
+			equipment[#equipment + 1] = item
+		end
+	end)
+	cc:Reinit(equipment)
+	ui_workshop.SetTip("repair_intro", nil, nil, nil, true, page.info_text)
 end
 
 local function repair_parts_view(page, original, read_scheme, ...)
 	local context = contexts[page.owner.dlg_craft]
 	if not context then return original(page, ...) end
 	local target = read_scheme and repair_target(page)
+	if read_scheme and (not target or parent_id(target) ~= db.actor:id()) then return end
 	local state = target and coop_mode.is_player_mirror() and core.mod("coop_mods_item_state")
 	local function draw()
 		for _, cell in pairs(page.CC["parts"].cell or {}) do cell.showcase = 0 end
-		local ok, failure = with_catalog(context, read_scheme, original, page)
+		local ok, failure = with_catalog(context, read_scheme, true, original, page)
 		if not ok then error(failure, 0) end
 		if not read_scheme then append_catalog_parts(page, context) end
 	end
@@ -416,7 +446,7 @@ local function repair_parts_view(page, original, read_scheme, ...)
 		return state.with_parts(target, function()
 			local selected = repair_target(page)
 			if contexts[page.owner.dlg_craft] == context and page.owner:IsShown() and page:IsShown()
-				and selected and selected:id() == target:id() then draw() end
+				and selected and selected:id() == target:id() and parent_id(selected) == db.actor:id() then draw() end
 		end)
 	end
 	return draw()
@@ -432,12 +462,12 @@ local function with_stash(page, original, n, section, amount, result, toolkit, t
 		local tiers = ui_workshop.workshop_toolkits
 		for _, item in pairs(context.materials) do
 			for i = toolkit, toolkit <= 3 and 3 or toolkit do
-				if item:section() == tiers[i] then available = true end
+				if not item.repair_only and item:section() == tiers[i] then available = true end
 			end
 		end
 		toolkits[toolkit] = available
 	end
-	local ok, failure = with_catalog(context, true, original, page, n, section, amount, result, toolkit, toolkit_section)
+	local ok, failure = with_catalog(context, true, false, original, page, n, section, amount, result, toolkit, toolkit_section)
 	if toolkit then toolkits[toolkit] = toolkit_before end
 	if not ok then error(failure, 0) end
 end
@@ -669,15 +699,18 @@ end
 
 local function repair_clicked(page, ...)
 	if pending then return end
+	local target = repair_target(page)
+	if core.active() and not (db.actor and target and parent_id(target) == db.actor:id()) then return end
 	local context = contexts[page.owner.dlg_craft]
 	if not context then return page:Repair(...) end
-	local target = repair_target(page)
 	local section = target and repair_section(target)
 	if not section then return page:Repair(...) end
 	local backpack_kit = has_repair_kit(db.actor, "iterate_inventory", section)
 	local kit_in_catalog = false
-	for _, item in pairs(context.allowed and context.materials or {}) do
-		if item:section() == section and item.uses > 0 then kit_in_catalog = true; break end
+	for _, item in pairs(context.materials) do
+		if available_entry(context, item, true) and item:section() == section and item.uses > 0 then
+			kit_in_catalog = true; break
+		end
 	end
 	local wire = core.hid(target:id())
 	if not (backpack_kit or kit_in_catalog) then
@@ -686,7 +719,7 @@ local function repair_clicked(page, ...)
 	end
 	local parts, costs, from_box = {}, {}, {}
 	for slot, part in pairs(page.new_con or {}) do
-		local obj, parent = stock_material(context, part.id)
+		local obj, parent = stock_material(context, part.id, true)
 		local chosen = page.parts[slot]
 		local wire_part = core.hid(part.id)
 		if not (obj and chosen and wire_part and not costs[part.id] and obj:section() == chosen.sec
@@ -706,7 +739,7 @@ local function repair_clicked(page, ...)
 	pending = { q = q, context = context, page = page, repair = target:id(), parts = parts, costs = costs,
 		map = level.name(), deadline = time_global() + wait_ms }
 	local items = #from_box > 0 and table.concat(from_box, ",") or nil
-	if not send_request({ q = q, bench = core.hid(context.bench), box = core.hid(context.box), repair = wire, items = items }) then
+	if not send_request({ q = q, bench = core.hid(context.bench), repair = wire, items = items }) then
 		pending = nil
 		return notify("repair_kit_check", "Could not check the required repair kit at this workbench.")
 	end
@@ -769,11 +802,11 @@ local function state_reset(state, original, ...)
 		.. utils_xml.get_color("d_blue") .. " \n - " .. line)
 end
 
-local function install_ui(workshop, owner_info, public_access)
+local function install_ui(workshop)
 	local craft = ui_workshop.UIWorkshopCraft
 	core.wrap(workshop.UIFurnitureWorkshop, "UseWorkshop", "workbench_stash_craft.open", function(original)
 		return function(dialog, ...)
-			if core.active() and coop_mode.actor_is_player() then return open_workshop(dialog, workshop, owner_info, public_access) end
+			if core.active() and coop_mode.actor_is_player() then return open_workshop(dialog, workshop) end
 			return original(dialog, ...)
 		end
 	end)
@@ -798,6 +831,9 @@ local function install_ui(workshop, owner_info, public_access)
 		end
 	end)
 	local repair = ui_workshop.UIWorkshopRepair
+	core.wrap(repair, "ListInventory", "workbench_stash_craft.repair_inventory", function(original)
+		return function(page, ...) return repair_inventory(page, original, ...) end
+	end)
 	core.wrap(repair, "ListPartScheme", "workbench_stash_craft.repair_scheme", function(original)
 		return function(page, ...) return repair_parts_view(page, original, true, ...) end
 	end)
@@ -811,8 +847,8 @@ local function install_ui(workshop, owner_info, public_access)
 			local selected = context and cc:GetCell_Selected()
 			local id = selected and selected.flags.workbench_part
 			if not id then return original(page, ...) end
-			local entry = context.allowed and context.materials[id]
-			if not entry then return end
+			local entry = context.materials[id]
+			if not available_entry(context, entry, true) then return end
 			local get_selected = cc.GetCell_Selected
 			cc.GetCell_Selected = function(self, only_object)
 				if only_object then return entry end
@@ -875,8 +911,18 @@ function install(workshop, is_workbench, owner_info, public_access)
 	end
 	core.on(answer, apply_answer, "player")
 	core.on_big(catalog_answer, function(payload) apply_answer(coop_main.decode(payload)) end, "player")
+	core.listen("container_opened", function(peer, id)
+		local actor = core.avatar(peer)
+		if not actor then return end
+		local opened = opened_boxes[peer]
+		if not opened or opened.actor ~= actor:id() then
+			opened = { actor = actor:id(), boxes = {} }
+			opened_boxes[peer] = opened
+		end
+		opened.boxes[id] = time_global() + 60000
+	end)
 	RegisterScriptCallback("actor_on_first_update", function()
-		core.install("workbench_stash_craft", "workshop UI", install_ui, workshop, owner_info, public_access)
+		core.install("workbench_stash_craft", "workshop UI", install_ui, workshop)
 	end)
 	RegisterScriptCallback("actor_on_update", function()
 		update()
@@ -884,6 +930,6 @@ function install(workshop, is_workbench, owner_info, public_access)
 		local window = ui_workshop.GUI
 		local page = window and window:IsShown() and window.dlg_craft
 		local context = page and contexts[page]
-		if context then update_view(page, context, owner_info, public_access) end
+		if context then update_view(page, context) end
 	end)
 end
