@@ -1,4 +1,4 @@
-# Назначение хозяина верстака в GAMMA Coop
+# Назначение хозяина верстака в GAMMA RayLink.
 
 Мод для сборки RayLink GAMMA Coop с переносным верстаком Hideout Furniture / Serious Workshop.
 
