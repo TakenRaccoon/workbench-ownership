@@ -1,0 +1,26 @@
+local defaults = { privacy = true, sharing = true, radius = 25 }
+
+function setting(key)
+	local value
+	if ui_mcm and ui_mcm.get then
+		local ok, saved = pcall(ui_mcm.get, "workbench_ownership/" .. key)
+		if ok then value = saved end
+	end
+	if key == "radius" then
+		value = tonumber(value)
+		if not value or value ~= value then return defaults.radius end
+		return math.min(100, math.max(1, math.floor(value)))
+	end
+	if type(value) == "boolean" then return value end
+	if value == "true" or value == "false" then return value == "true" end
+	return defaults[key]
+end
+
+function on_mcm_load()
+	return { id = "workbench_ownership", sh = true, gr = {
+		{ id = "privacy", type = "check", val = 1, def = defaults.privacy, hint = "workbench_ownership_privacy" },
+		{ id = "sharing", type = "check", val = 1, def = defaults.sharing, hint = "workbench_ownership_sharing" },
+		{ id = "radius", type = "track", val = 2, min = 1, max = 100, step = 1, def = defaults.radius,
+			hint = "workbench_ownership_radius" },
+	} }
+end

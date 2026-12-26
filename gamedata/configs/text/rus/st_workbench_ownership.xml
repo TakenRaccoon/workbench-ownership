@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_workbench_owner_open"><text>Назначить хозяина</text></string>
+    <string id="st_workbench_owner_title"><text>Выберите хозяина верстака</text></string>
+    <string id="st_workbench_owner_assign"><text>Назначить</text></string>
+    <string id="st_workbench_owner_back"><text>Назад</text></string>
+    <string id="st_workbench_owner_ok"><text>Хозяин верстака назначен.</text></string>
+    <string id="st_workbench_owner_denied"><text>Переназначить верстак может только его текущий хозяин.</text></string>
+    <string id="st_workbench_owner_unavailable"><text>Подойдите ближе к верстаку и повторите попытку.</text></string>
+    <string id="st_workbench_owner_player"><text>Игрок недоступен. Откройте список заново.</text></string>
+    <string id="st_workbench_owner_network"><text>Не удалось отправить запрос. Повторите попытку.</text></string>
+    <string id="st_workbench_owner_empty"><text>Нет доступных игроков.</text></string>
+    <string id="st_workbench_craft_failed"><text>Крафт прерван. Проверьте хранилище верстака и рюкзак.</text></string>
+    <string id="st_workbench_owner_assigned_chat"><text>Вы хозяин верстака</text></string>
+    <string id="st_workbench_owner_loading"><text>Уточняем, кто хозяин верстака…</text></string>
+    <string id="st_workbench_owner_status"><text>Хозяин верстака: %s</text></string>
+    <string id="st_workbench_owner_unknown"><text>Ник хозяина верстака неизвестен.</text></string>
+    <string id="st_workbench_owner_none"><text>У верстака нет хозяина.</text></string>
+    <string id="st_workbench_access_label"><text>Общий доступ</text></string>
+    <string id="st_workbench_access_on"><text>Общий доступ: вкл.</text></string>
+    <string id="st_workbench_access_off"><text>Общий доступ: выкл.</text></string>
+    <string id="st_workbench_access_denied"><text>Только хозяин верстака может менять общий доступ.</text></string>
+    <string id="st_workbench_access_network"><text>Не удалось изменить общий доступ. Повторите попытку.</text></string>
+    <string id="st_workbench_craft_repair_kit_missing"><text>Требуемый ремонтный набор недоступен на этом верстаке.</text></string>
+    <string id="st_workbench_craft_repair_kit_check"><text>Не удалось проверить наличие ремонтного набора на верстаке.</text></string>
+    <string id="st_workbench_craft_repair_parts_missing"><text>Запчасти недоступны. Проверьте хранилище верстака и рюкзак.</text></string>
+    <string id="st_workbench_access_disabled"><text>Общий доступ выключен в MCM</text></string>
+    <string id="st_workbench_access_announced_on"><text>%s включил общий доступ к верстаку.</text></string>
+    <string id="st_workbench_access_announced_off"><text>%s выключил общий доступ к верстаку.</text></string>
+    <string id="ui_mcm_menu_workbench_ownership"><text>Верстаки в кооперативе</text></string>
+    <string id="ui_mcm_workbench_ownership_privacy"><text>Приватность верстаков</text></string>
+    <string id="ui_mcm_workbench_ownership_privacy_desc"><text>Если включено, приватное хранилище доступно для крафта и ремонта только хозяину. Если выключено, своим хранилищем может пользоваться любой игрок у этого верстака. Настройку определяет хост.</text></string>
+    <string id="ui_mcm_workbench_ownership_sharing"><text>Общий доступ</text></string>
+    <string id="ui_mcm_workbench_ownership_sharing_desc"><text>Разрешает хозяевам включать общий доступ у отдельных верстаков. Общие верстаки объединяют доступные материалы. Настройку определяет хост.</text></string>
+    <string id="ui_mcm_workbench_ownership_radius"><text>Общий доступ: радиус объединения, м</text></string>
+    <string id="ui_mcm_workbench_ownership_radius_desc"><text>Расстояние между общими верстаками. По умолчанию 25 м, максимум 100 м. Настройку определяет хост.</text></string>
+</string_table>

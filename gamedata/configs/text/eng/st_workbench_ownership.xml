@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_workbench_owner_open"><text>Assign owner</text></string>
+    <string id="st_workbench_owner_title"><text>Choose the workbench owner</text></string>
+    <string id="st_workbench_owner_assign"><text>Assign</text></string>
+    <string id="st_workbench_owner_back"><text>Back</text></string>
+    <string id="st_workbench_owner_ok"><text>Workbench owner assigned.</text></string>
+    <string id="st_workbench_owner_denied"><text>Only the current owner can reassign this workbench.</text></string>
+    <string id="st_workbench_owner_unavailable"><text>Move closer to the workbench and try again.</text></string>
+    <string id="st_workbench_owner_player"><text>That player is unavailable. Reopen the player list.</text></string>
+    <string id="st_workbench_owner_network"><text>Could not send the ownership change. Try again.</text></string>
+    <string id="st_workbench_owner_empty"><text>No players are available.</text></string>
+    <string id="st_workbench_craft_failed"><text>Crafting was interrupted. Check the workbench storage and your backpack.</text></string>
+    <string id="st_workbench_owner_assigned_chat"><text>You are the workbench owner.</text></string>
+    <string id="st_workbench_owner_loading"><text>Checking the workbench owner...</text></string>
+    <string id="st_workbench_owner_status"><text>Workbench owner: %s</text></string>
+    <string id="st_workbench_owner_unknown"><text>The owner's nickname is unavailable.</text></string>
+    <string id="st_workbench_owner_none"><text>This workbench has no owner.</text></string>
+    <string id="st_workbench_access_label"><text>Public access</text></string>
+    <string id="st_workbench_access_on"><text>Public access: on</text></string>
+    <string id="st_workbench_access_off"><text>Public access: off</text></string>
+    <string id="st_workbench_access_denied"><text>Only the workbench owner can change public access.</text></string>
+    <string id="st_workbench_access_network"><text>Could not update public access. Try again.</text></string>
+    <string id="st_workbench_craft_repair_kit_missing"><text>The required repair kit is no longer available at this workbench.</text></string>
+    <string id="st_workbench_craft_repair_kit_check"><text>Could not check the required repair kit at this workbench.</text></string>
+    <string id="st_workbench_craft_repair_parts_missing"><text>The repair parts are unavailable. Check the workbench storage and your backpack.</text></string>
+    <string id="st_workbench_access_disabled"><text>Public access off in MCM</text></string>
+    <string id="st_workbench_access_announced_on"><text>%s enabled public access to a workbench.</text></string>
+    <string id="st_workbench_access_announced_off"><text>%s disabled public access to a workbench.</text></string>
+    <string id="ui_mcm_menu_workbench_ownership"><text>Co-op workbenches</text></string>
+    <string id="ui_mcm_workbench_ownership_privacy"><text>Workbench privacy</text></string>
+    <string id="ui_mcm_workbench_ownership_privacy_desc"><text>When enabled, only the owner can craft or repair from a private workshop stash. When disabled, any player at that workshop can use its stash. The host sets this option.</text></string>
+    <string id="ui_mcm_workbench_ownership_sharing"><text>Public access</text></string>
+    <string id="ui_mcm_workbench_ownership_sharing_desc"><text>Lets owners enable public access on individual workshops. Public workshops pool available materials. The host sets this option.</text></string>
+    <string id="ui_mcm_workbench_ownership_radius"><text>Public access: pooling radius (m)</text></string>
+    <string id="ui_mcm_workbench_ownership_radius_desc"><text>Distance between public workshops. Default 25 m, maximum 100 m. The host sets this option.</text></string>
+</string_table>

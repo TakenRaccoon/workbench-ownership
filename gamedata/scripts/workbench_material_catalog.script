@@ -1,0 +1,81 @@
+local core = coop_mods_core
+
+local function in_range(origin, other, radius)
+	local object = level.object_by_id(other)
+	if object then return core.near(origin, object, radius) end
+	local entity = alife_object(other)
+	if not entity then return false end
+	local ok, near = pcall(function()
+		local graph = game_graph()
+		return graph:vertex(entity.m_game_vertex_id):level_id() == graph:vertex(origin:game_vertex_id()):level_id()
+			and entity.position:distance_to_sqr(origin:position()) <= radius * radius
+	end)
+	return ok and near
+end
+
+function sources(bench, box, can_use, public_access)
+	local boxes = {}
+	if not can_use then return boxes end
+	boxes[box:id()] = box
+	if not public_access(bench) then return boxes end
+	local links = alife_storage_manager.get_state().workshop_stashes or {}
+	local origin = level.object_by_id(bench)
+	local radius = workbench_ownership_mcm.setting("radius")
+	for other, box_id in pairs(links) do
+		if other ~= bench and public_access(other) and coop_mode.writes(box_id) then
+			if origin and in_range(origin, other, radius) then
+				local neighbor = level.object_by_id(box_id)
+				if neighbor and IsInvbox(neighbor) then
+					boxes[box_id] = neighbor
+				elseif not neighbor and alife_object(box_id) then
+					alife():set_switch_online(box_id, true)
+				end
+			end
+		end
+	end
+	return boxes
+end
+
+function encode(boxes)
+	local rows = {}
+	local repair_kits = GetItemList("workshop")
+	for box_id, box in pairs(boxes) do
+		box:iterate_inventory_box(function(_, item)
+			local section = item:section()
+			local id, source = core.hid(item:id()), core.hid(box_id)
+			if id and source then
+				local multi = IsItem("multiuse", section) or repair_kits[section]
+				local ammo = IsItem("ammo", section)
+				rows[#rows + 1] = string.format("%d %d %s %.17g %d %d %d", id, source, section, item:condition() or 1,
+					multi and (item:get_remaining_uses() or 0) or 1,
+					ammo and item:ammo_get_count() or 0, ammo and item:ammo_box_size() or 0)
+			end
+		end)
+	end
+	table.sort(rows)
+	return table.concat(rows, "\n")
+end
+
+local item = {}
+item.__index = item
+function item:id() return self.id_value end
+function item:section() return self.section_value end
+function item:condition() return self.condition_value end
+function item:get_remaining_uses() return self.uses end
+function item:ammo_get_count() return self.rounds end
+function item:ammo_box_size() return self.capacity end
+
+function decode(payload)
+	local items = {}
+	for line in payload:gmatch("[^\n]+") do
+		local id, source, section, condition, uses, rounds, capacity =
+			line:match("^(%d+) (%d+) (%S+) (%S+) (%d+) (%d+) (%d+)$")
+		id, source = core.wire_id(tonumber(id)), core.wire_id(tonumber(source))
+		if id and source and tonumber(condition) then
+			items[id] = setmetatable({ id_value = id, source = source, section_value = section,
+				condition_value = tonumber(condition), uses = tonumber(uses),
+				rounds = tonumber(rounds), capacity = tonumber(capacity) }, item)
+		end
+	end
+	return items
+end

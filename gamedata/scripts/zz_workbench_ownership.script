@@ -1,0 +1,377 @@
+local core = coop_mods_core
+local request_event = "workbench_owner_set"
+local result_event = "workbench_owner_result"
+local record_event = "workbench_owner_record"
+local access_request = "workbench_access"
+local access_result = "workbench_access_r"
+local access_notice = "workbench_access_notice"
+local access_menu
+local access_seq = 0
+
+local messages = {
+	ok = { "st_workbench_owner_ok", "Workbench owner assigned." },
+	denied = { "st_workbench_owner_denied", "Only the current owner can reassign this workbench." },
+	unavailable = { "st_workbench_owner_unavailable", "Move closer to the workbench and try again." },
+	player = { "st_workbench_owner_player", "That player is unavailable. Reopen the player list." },
+	network = { "st_workbench_owner_network", "Could not send the ownership change. Try again." },
+	empty = { "st_workbench_owner_empty", "No players are available." },
+	access_denied = { "st_workbench_access_denied", "Only the workbench owner can change public access." },
+	access_network = { "st_workbench_access_network", "Could not update public access. Try again." },
+}
+
+local function show_result(code)
+	if code == "assigned" then
+		coop_core_chat.system(core.text("st_workbench_owner_assigned_chat", "You are the workbench owner."))
+		return
+	end
+	local message = messages[code]
+	if message then core.hud(message[1], message[2]) end
+end
+
+local function is_workbench(section)
+	return section == "placeable_workshop"
+		or ini_sys:r_string_ex(section, "script_binding") == "bind_workshop_furniture.init"
+end
+
+local function player_name(row)
+	return type(row.nick) == "string" and row.nick ~= "" and row.nick or "#" .. tostring(row.id)
+end
+
+local function remember_name(state, id, owner, name)
+	if type(name) ~= "string" or name == "" then return end
+	if type(state.workbench_owner_names) ~= "table" then state.workbench_owner_names = {} end
+	state.workbench_owner_names[id] = { owner = owner, name = name }
+end
+
+local function owner_info(id)
+	local state = alife_storage_manager.get_state()
+	local owners = state.coop_stash_owner
+	local owner = type(owners) == "table" and owners[id]
+	if type(owner) ~= "number" then return nil end
+	local live_name = owner == 0 and coop_util.nick(core.self_peer()) or coop_util.nick_of_character(owner)
+	if live_name then
+		remember_name(state, id, owner, live_name)
+		return owner, live_name
+	end
+	local names = state.workbench_owner_names
+	local saved = type(names) == "table" and names[id]
+	return owner, saved and saved.owner == owner and saved.name or nil
+end
+
+local function public_access(id)
+	local access = alife_storage_manager.get_state().workbench_public_access
+	return workbench_ownership_mcm.setting("sharing") and type(access) == "table" and access[id] == true
+end
+
+local function show_access_notice(data)
+	if type(data.name) ~= "string" or type(data.enabled) ~= "boolean" then return end
+	local key = data.enabled and "st_workbench_access_announced_on" or "st_workbench_access_announced_off"
+	local fallback = data.enabled and "%s enabled public access to a workbench."
+		or "%s disabled public access to a workbench."
+	coop_core_chat.system(string.format(core.text(key, fallback), data.name))
+end
+
+local function announce_access(from, enabled)
+	local data = { name = core.nick_of(from) or "#" .. tostring(from), enabled = enabled }
+	if coop_mode.decides_world() and coop_mode.actor_is_player() then show_access_notice(data) end
+	for _, player in ipairs(core.players()) do
+		if not player.is_self and coop_mode.seat_plays(player.id) then core.to_peer(player.id, access_notice, data) end
+	end
+end
+
+local function save_access(id, enabled)
+	local state = alife_storage_manager.get_state()
+	if type(state.workbench_public_access) ~= "table" then state.workbench_public_access = {} end
+	state.workbench_public_access[id] = enabled and true or nil
+end
+
+local function select_players()
+	local players = {}
+	for _, row in ipairs(core.players()) do
+		if coop_mode.seat_plays(row.id) and (row.is_self or row.avatar_id or row.elsewhere == true) then
+			players[#players + 1] = { peer = row.id, name = player_name(row) }
+		end
+	end
+	table.sort(players, function(a, b)
+		if a.name == b.name then return a.peer < b.peer end
+		return a.name < b.name
+	end)
+	return players
+end
+
+local function target_character(peer, name)
+	if not coop_mode.seat_plays(peer) then return nil end
+	for _, row in ipairs(core.players()) do
+		if row.id == peer and player_name(row) == name then
+			local avatar = core.avatar(peer)
+			if avatar then return avatar:id() end
+			-- A connected player on another map can have a server entity only.
+			local id = core.object_id(row.avatar_id)
+			if id and alife_object(id) then return id end
+		end
+	end
+end
+
+local function nearby_workbench(wire, from)
+	local id = core.wire_id(wire)
+	local bench = id and level.object_by_id(id)
+	local requester = coop_mode.seat_plays(from) and core.avatar(from)
+	if bench and requester and requester:alive() and coop_mode.writes(id)
+		and is_workbench(bench:section()) and core.near(bench, requester, 15) then return id, requester end
+end
+
+local function assign_owner(data, from)
+	local id, requester = nearby_workbench(data.bench, from)
+	if not id then return "unavailable" end
+	local state = alife_storage_manager.get_state()
+	local owners = state.coop_stash_owner
+	local owner = type(owners) == "table" and owners[id]
+	if owner and owner ~= requester:id() then return "denied" end
+
+	local peer = coop_economy_core.player_id(data.peer)
+	local target = peer and target_character(peer, data.name)
+	if not target then return "player" end
+
+	if coop_mode.leads_for_world_elsewhere() then
+		local record = { bench = core.hid(id), owner = core.hid(target), name = data.name }
+		if not (record.bench and record.owner and core.publish(record_event, record)) then return "network" end
+	end
+	coop_mods_items.note_stash_owner(id, target)
+	remember_name(state, id, target, data.name)
+	if peer == core.self_peer() and coop_mode.actor_is_player() then
+		show_result("assigned")
+	else
+		core.to_peer(peer, result_event, { code = "assigned" })
+	end
+	return "ok"
+end
+
+local function receive_record(data, from)
+	if not coop_mode.from_level(from) then return end
+	local id = core.wire_id(data.bench)
+	local owner = core.object_id(data.owner, true)
+	local bench = id and alife_object(id)
+	if not (bench and is_workbench(bench:section_name())) then return end
+	if type(data.public) == "boolean" then save_access(id, data.public) end
+	if owner then
+		coop_mods_items.note_stash_owner(id, owner)
+		remember_name(alife_storage_manager.get_state(), id, owner, data.name)
+	end
+end
+
+local function access_settings(data, from)
+	local reply = { q = data.q }
+	local id, actor = nearby_workbench(data.bench, from)
+	if not id then
+		reply.code = "unavailable"
+		return reply
+	end
+	reply.sharing = workbench_ownership_mcm.setting("sharing")
+	reply.manage = reply.sharing and owner_info(id) == actor:id()
+	if data.enabled ~= nil then
+		if not reply.manage or type(data.enabled) ~= "boolean" then
+			reply.code = "access_denied"
+		elseif coop_mode.leads_for_world_elsewhere()
+			and not core.publish(record_event, { bench = data.bench, public = data.enabled }) then
+			reply.code = "access_network"
+		elseif public_access(id) ~= data.enabled then
+			save_access(id, data.enabled)
+			announce_access(from, data.enabled)
+		end
+	end
+	reply.public = public_access(id)
+	return reply
+end
+
+local function render_access(menu)
+	local label = core.text("st_workbench_access_label", "Public access")
+	if menu.sharing == false then
+		label = core.text("st_workbench_access_disabled", "Public access disabled in MCM")
+	elseif menu.public == true then
+		label = core.text("st_workbench_access_on", "Public access: on")
+	elseif menu.public == false then
+		label = core.text("st_workbench_access_off", "Public access: off")
+	end
+	menu.button:TextControl():SetText(label)
+	menu.button:Enable(menu.manage == true and not menu.changing)
+end
+
+local function apply_access(data)
+	local menu = access_menu
+	if not (menu and menu.q == data.q and menu.dialog:IsShown()) then return end
+	local changing = menu.changing
+	menu.changing, menu.q, menu.public, menu.manage, menu.sharing = false, nil, data.public, data.manage, data.sharing
+	render_access(menu)
+	if changing and data.code then show_result(data.code) end
+end
+
+local function query_access(menu, enabled)
+	access_seq = access_seq + 1
+	menu.q, menu.next_query = access_seq, time_global() + 2500
+	local data = { q = menu.q, bench = core.hid(menu.dialog.obj_id), enabled = enabled }
+	if coop_mode.decides_world() and coop_mode.actor_is_player() then
+		apply_access(access_settings(data, core.self_peer()))
+	elseif not core.to_host(access_request, data) and menu.changing then
+		apply_access({ q = menu.q, code = "access_network", public = menu.public, manage = menu.manage })
+	end
+end
+
+local function refresh_access()
+	local menu = access_menu
+	if not menu then return end
+	if not (core.active() and menu.dialog:IsShown()) then access_menu = nil; return end
+	if time_global() >= menu.next_query then
+		if menu.changing then
+			menu.changing, menu.manage = false, false
+			render_access(menu)
+			show_result("access_network")
+		end
+		query_access(menu)
+	end
+end
+
+local function request_assignment(dialog, player)
+	local data = { bench = core.hid(dialog.obj_id), peer = player.peer, name = player.name }
+	dialog:Close()
+	if coop_mode.decides_world() and coop_mode.actor_is_player() then
+		show_result(assign_owner(data, core.self_peer()))
+	elseif not core.to_host(request_event, data) then
+		show_result("network")
+	end
+end
+
+class "WorkbenchOwnerListItem" (CUIListBoxItem)
+
+function WorkbenchOwnerListItem:__init(label) super()
+	self:SetWndSize(vector2():set(196, 24))
+	self:SetTextColor(GetARGB(255, 235, 235, 235))
+	local text = self:GetTextItem()
+	text:SetWndSize(vector2():set(190, 24))
+	text:SetFont(GetFontLetterica16Russian())
+	text:SetEllipsis(true)
+	text:SetText(label)
+end
+
+local function set_picker(dialog, picking)
+	local ui = dialog.workbench_owner_ui
+	local ordinary = not picking
+	dialog.icon:Show(ordinary)
+	dialog.btn_pickup:Show(ordinary)
+	dialog.btn_close:Show(ordinary)
+	dialog.btn_access_stash:Show(ordinary)
+	dialog.btn_use_workshop:Show(ordinary)
+	local show_management = ordinary and core.active() and coop_mode.actor_is_player()
+	ui.open:Show(show_management)
+	ui.access:Show(show_management)
+	ui.title:Show(picking)
+	ui.list:Show(picking)
+	ui.selected:Show(picking)
+	ui.assign:Show(picking)
+	ui.back:Show(picking)
+end
+
+local function selected_player(ui)
+	local index = ui.list:GetSelectedIndex()
+	return index and ui.players[index + 1]
+end
+
+local function add_controls(dialog)
+	local xml = CScriptXmlInit()
+	xml:ParseFile("ui_workbench_ownership.xml")
+	local ui = { players = {} }
+	dialog.workbench_owner_ui = ui
+	ui.title = xml:InitTextWnd("title", dialog.back)
+	ui.list = xml:InitListBox("players", dialog.back)
+	ui.selected = xml:InitTextWnd("selected", dialog.back)
+	ui.assign = xml:Init3tButton("assign", dialog.back)
+	ui.back = xml:Init3tButton("back", dialog.back)
+	ui.open = xml:Init3tButton("open", dialog.back)
+	ui.access = xml:Init3tButton("access", dialog.back)
+
+	dialog:Register(ui.list, "workbench_owner_players")
+	dialog:AddCallback("workbench_owner_players", ui_events.LIST_ITEM_SELECT, function()
+		local player = selected_player(ui)
+		ui.selected:SetText(player and player.label or "")
+		ui.assign:Enable(player ~= nil)
+	end, dialog)
+
+	local function button(widget, name, action)
+		dialog:Register(widget, name)
+		dialog:AddCallback(name, ui_events.BUTTON_CLICKED, action, dialog)
+	end
+
+	button(ui.open, "workbench_owner_open", function()
+		ui.players = select_players()
+		if #ui.players == 0 then return show_result("empty") end
+		ui.list:RemoveAll()
+		for _, player in ipairs(ui.players) do
+			player.label = string.format("%s [#%d]", player.name, player.peer)
+			ui.list:AddExistingItem(WorkbenchOwnerListItem(player.label))
+		end
+		ui.selected:SetText("")
+		ui.assign:Enable(false)
+		set_picker(dialog, true)
+	end)
+	button(ui.assign, "workbench_owner_assign", function()
+		local player = selected_player(ui)
+		if player then request_assignment(dialog, player) end
+	end)
+	button(ui.back, "workbench_owner_back", function() set_picker(dialog, false) end)
+	button(ui.access, "workbench_access_toggle", function()
+		local menu = access_menu
+		if not (menu and menu.dialog == dialog and menu.manage and not menu.changing) then return end
+		menu.changing = true
+		render_access(menu)
+		query_access(menu, not menu.public)
+	end)
+	set_picker(dialog, false)
+end
+
+local function install()
+	local workshop = core.mod("ui_furniture_workshop")
+	if not (workshop and workshop.UIFurnitureWorkshop) then return end
+	local dialog = workshop.UIFurnitureWorkshop
+	core.wrap(dialog, "InitControls", "workbench_ownership.controls", function(original)
+		return function(self, ...)
+			original(self, ...)
+			add_controls(self)
+		end
+	end)
+	core.wrap(dialog, "TestAndShow", "workbench_ownership.show", function(original)
+		return function(self, ...)
+			if self.workbench_owner_ui then set_picker(self, false) end
+			original(self, ...)
+			if core.active() and coop_mode.actor_is_player() and self.workbench_owner_ui then
+				access_menu = { dialog = self, button = self.workbench_owner_ui.access }
+				render_access(access_menu)
+				query_access(access_menu)
+			end
+		end
+	end)
+
+	core.set_limit(request_event, 4, 2)
+	core.set_limit(record_event, 40, 15)
+	core.on(request_event, function(data, from)
+		core.to_peer(from, result_event, { code = assign_owner(data, from) })
+	end, "host")
+	core.on(result_event, function(data) show_result(data.code) end, "player")
+	core.on(record_event, receive_record, "world")
+	core.set_limit(access_request, 5, 2)
+	core.on(access_request, function(data, from)
+		core.to_peer(from, access_result, access_settings(data, from))
+	end, "host")
+	core.on(access_result, apply_access, "player")
+	core.on(access_notice, show_access_notice, "player")
+	RegisterScriptCallback("actor_on_update", refresh_access)
+	RegisterScriptCallback("server_entity_on_unregister", function(entity)
+		if not (entity and entity.id) then return end
+		local state = alife_storage_manager.get_state()
+		if type(state.workbench_owner_names) == "table" then state.workbench_owner_names[entity.id] = nil end
+		if type(state.workbench_public_access) == "table" then state.workbench_public_access[entity.id] = nil end
+	end)
+	workbench_stash_crafting.install(workshop, is_workbench, owner_info, public_access)
+end
+
+function on_game_start()
+	if rawget(_G, "coop") then core.install("workbench_ownership", "install", install) end
+end

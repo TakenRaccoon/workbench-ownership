@@ -1,0 +1,25 @@
+<w>
+    <open x="16" y="241" width="164" height="22" check_mode="0" stretch="1">
+        <text font="letterica18">st_workbench_owner_open</text>
+        <texture>ui_button_ordinary</texture>
+    </open>
+    <access x="190" y="241" width="164" height="22" check_mode="0" stretch="1">
+        <text font="letterica18">st_workbench_access_label</text>
+        <texture>ui_button_ordinary</texture>
+    </access>
+    <title x="78" y="23" width="214" height="28">
+        <text font="letterica18" align="c" vert_align="c">st_workbench_owner_title</text>
+    </title>
+    <players x="78" y="58" width="214" height="132" item_height="24" can_select="1" always_show_scroll="0"/>
+    <selected x="78" y="190" width="214" height="28">
+        <text font="letterica16" align="c" vert_align="c"/>
+    </selected>
+    <assign x="78" y="221" width="101" height="28" check_mode="0" stretch="1">
+        <text font="letterica18">st_workbench_owner_assign</text>
+        <texture>ui_button_ordinary</texture>
+    </assign>
+    <back x="191" y="221" width="101" height="28" check_mode="0" stretch="1">
+        <text font="letterica18">st_workbench_owner_back</text>
+        <texture>ui_button_ordinary</texture>
+    </back>
+</w>
